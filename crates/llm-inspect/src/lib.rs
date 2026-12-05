@@ -45,8 +45,8 @@ pub use error::Error;
 pub use input::Inspector;
 pub use normalize::{Normalized, is_invisible};
 pub use output::{
-    AllowList, OutputPolicy, OutputReport, OutputValidator, Violation, ViolationKind,
-    contains_html, strip_html,
+    AllowList, MAX_VIOLATIONS, OutputPolicy, OutputReport, OutputValidator, Violation,
+    ViolationKind, contains_html, strip_html,
 };
 pub use report::{Decision, Finding, Redacted, Report};
 pub use rules::{

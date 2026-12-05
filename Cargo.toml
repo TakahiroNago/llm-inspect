@@ -30,7 +30,7 @@ anyhow = "1.0"
 criterion = { version = "0.8", default-features = false }
 proptest = "1.12"
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "tower-log"] }
-tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "signal", "net"] }
+tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "signal", "net", "sync"] }
 tower = { version = "0.5", features = ["util"] }
 tower-http = { version = "0.7", features = ["trace", "timeout"] }
 tracing = "0.1"
