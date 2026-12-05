@@ -113,3 +113,85 @@ fn invalid_schema_is_an_error() {
     .unwrap_err();
     assert!(err.to_string().contains("invalid JSON schema"));
 }
+
+#[test]
+fn a_report_lists_a_bounded_number_of_violations() {
+    use llm_inspect::MAX_VIOLATIONS;
+
+    // Every allow-list rejects every element, so the violations multiply.
+    let validator = OutputValidator::new(OutputPolicy {
+        allow: (0..50)
+            .map(|_| AllowList {
+                pointer: "/*".into(),
+                values: Vec::new(),
+            })
+            .collect(),
+        ..OutputPolicy::default()
+    })
+    .unwrap();
+    let text = serde_json::to_string(&vec![1; 500]).unwrap();
+
+    let report = validator.validate(&text);
+
+    assert_eq!(report.violations.len(), MAX_VIOLATIONS);
+    assert!(report.truncated);
+    assert!(!report.is_valid());
+}
+
+#[test]
+fn schema_errors_are_bounded_too() {
+    use llm_inspect::MAX_VIOLATIONS;
+
+    let validator = OutputValidator::new(OutputPolicy {
+        schema: Some(json!({"items": {"allOf": vec![json!({"type": "string"}); 50]}})),
+        ..OutputPolicy::default()
+    })
+    .unwrap();
+    let text = serde_json::to_string(&vec![1; 500]).unwrap();
+
+    let report = validator.validate(&text);
+
+    assert_eq!(report.violations.len(), MAX_VIOLATIONS);
+    assert!(report.truncated);
+}
+
+#[test]
+fn a_report_below_the_limit_is_not_truncated() {
+    let report = plan_validator().validate(r#"{"steps":[{"action":"delete","target":"/"}]}"#);
+
+    assert!(!report.is_valid());
+    assert!(!report.truncated);
+    assert!(
+        !serde_json::to_string(&report)
+            .unwrap()
+            .contains("truncated")
+    );
+}
+
+#[test]
+fn schema_patterns_that_need_backtracking_are_rejected() {
+    // Look-behind forces a backtracking engine, which a schema could use to stall validation.
+    let err = OutputValidator::new(OutputPolicy {
+        schema: Some(json!({"items": {"pattern": "^(a|aa)+(?<=b)$"}})),
+        ..OutputPolicy::default()
+    })
+    .unwrap_err();
+
+    assert!(err.to_string().contains("schema"), "{err}");
+}
+
+#[test]
+fn nested_quantifiers_in_a_schema_pattern_do_not_stall_validation() {
+    let validator = OutputValidator::new(OutputPolicy {
+        schema: Some(json!({"items": {"pattern": "^(a|aa)+$"}})),
+        ..OutputPolicy::default()
+    })
+    .unwrap();
+    let text = serde_json::to_string(&vec![format!("{}!", "a".repeat(40)); 2000]).unwrap();
+
+    let started = std::time::Instant::now();
+    let report = validator.validate(&text);
+
+    assert!(report.truncated);
+    assert!(started.elapsed() < std::time::Duration::from_secs(5));
+}

@@ -6,6 +6,7 @@
 //! of the actions the application actually permits, and that no HTML is hiding
 //! in string values that will later be rendered.
 
+use std::collections::HashSet;
 use std::sync::OnceLock;
 
 use regex::Regex;
@@ -71,11 +72,22 @@ pub struct Violation {
     pub message: String,
 }
 
+/// The most violations one report lists.
+///
+/// A policy and an output can be written so that the number of violations is
+/// the product of their sizes. Validation stops at this many, so the report
+/// stays small whatever the input; [`OutputReport::truncated`] says when it did.
+pub const MAX_VIOLATIONS: usize = 1000;
+
 /// Result of [`OutputValidator::validate`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OutputReport {
     /// Violations found; empty means the output is acceptable.
+    /// At most [`MAX_VIOLATIONS`] are listed.
     pub violations: Vec<Violation>,
+    /// `true` when validation stopped at [`MAX_VIOLATIONS`] and there may be more.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub truncated: bool,
     /// The parsed JSON, when the output parsed as JSON.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub json: Option<Value>,
@@ -92,6 +104,8 @@ impl OutputReport {
 pub struct OutputValidator {
     policy: OutputPolicy,
     schema: Option<jsonschema::Validator>,
+    /// The permitted values of each allow-list, in the order of `policy.allow`.
+    allowed: Vec<HashSet<String>>,
 }
 
 impl std::fmt::Debug for OutputValidator {
@@ -111,12 +125,27 @@ impl OutputValidator {
             }
         }
         let schema = match &policy.schema {
+            // `pattern` is matched with the `regex` crate, which runs in time linear in the
+            // input. The default engine backtracks, and a schema could then make one
+            // validation take minutes. Look-around and backreferences are not supported.
             Some(s) => Some(
-                jsonschema::validator_for(s).map_err(|e| Error::InvalidSchema(e.to_string()))?,
+                jsonschema::options()
+                    .with_pattern_options(jsonschema::PatternOptions::regex())
+                    .build(s)
+                    .map_err(|e| Error::InvalidSchema(e.to_string()))?,
             ),
             None => None,
         };
-        Ok(Self { policy, schema })
+        let allowed = policy
+            .allow
+            .iter()
+            .map(|a| a.values.iter().cloned().collect())
+            .collect();
+        Ok(Self {
+            policy,
+            schema,
+            allowed,
+        })
     }
 
     /// The policy in effect.
@@ -157,6 +186,9 @@ impl OutputValidator {
             Some(v) => {
                 if let Some(schema) = &self.schema {
                     for err in schema.iter_errors(v) {
+                        if violations.len() >= MAX_VIOLATIONS {
+                            break;
+                        }
                         violations.push(Violation {
                             kind: ViolationKind::Schema,
                             path: err.instance_path().to_string(),
@@ -164,15 +196,21 @@ impl OutputValidator {
                         });
                     }
                 }
-                for a in &self.policy.allow {
+                for (a, allowed) in self.policy.allow.iter().zip(&self.allowed) {
+                    if violations.len() >= MAX_VIOLATIONS {
+                        break;
+                    }
                     let mut hits = Vec::new();
                     select(v, &a.pointer[1..], String::new(), &mut hits);
                     for (path, val) in hits {
+                        if violations.len() >= MAX_VIOLATIONS {
+                            break;
+                        }
                         let s = match val {
                             Value::String(s) => s.clone(),
                             other => other.to_string(),
                         };
-                        if !a.values.contains(&s) {
+                        if !allowed.contains(&s) {
                             violations.push(Violation {
                                 kind: ViolationKind::NotAllowed,
                                 path,
@@ -188,6 +226,9 @@ impl OutputValidator {
                     let mut hits = Vec::new();
                     strings(v, String::new(), &mut hits);
                     for (path, s) in hits {
+                        if violations.len() >= MAX_VIOLATIONS {
+                            break;
+                        }
                         if contains_html(s) {
                             violations.push(Violation {
                                 kind: ViolationKind::Html,
@@ -200,7 +241,13 @@ impl OutputValidator {
             }
         }
 
-        OutputReport { violations, json }
+        // The checks stop at the limit, so reaching it means some may not have run.
+        let truncated = violations.len() >= MAX_VIOLATIONS;
+        OutputReport {
+            violations,
+            truncated,
+            json,
+        }
     }
 }
 

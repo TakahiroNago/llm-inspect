@@ -244,3 +244,67 @@ async fn bearer_token_is_enforced_except_on_healthz() {
     let (status, _) = call(r(), Request::get("/healthz").body(Body::empty()).unwrap()).await;
     assert_eq!(status, StatusCode::OK);
 }
+
+#[tokio::test]
+async fn inline_policy_with_too_many_allow_lists_is_rejected() {
+    use llm_inspect_server::MAX_INLINE_ALLOW_LISTS;
+
+    let allow: Vec<Value> = (0..=MAX_INLINE_ALLOW_LISTS)
+        .map(|_| json!({"pointer": "/*", "values": []}))
+        .collect();
+    let (status, body) = call(
+        router(None, Limits::default()),
+        post_json(
+            "/validate",
+            &json!({"text": "[1]", "policy": {"allow": allow}}),
+        ),
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let err: ErrorBody = serde_json::from_value(body).unwrap();
+    assert!(err.error.contains("allow-lists"), "{}", err.error);
+}
+
+#[tokio::test]
+async fn inline_schema_that_is_too_large_is_rejected() {
+    use llm_inspect_server::MAX_INLINE_SCHEMA_BYTES;
+
+    let schema =
+        json!({"items": {"allOf": vec![json!({"type": "string"}); MAX_INLINE_SCHEMA_BYTES / 10]}});
+    let (status, body) = call(
+        router(None, Limits::default()),
+        post_json(
+            "/validate",
+            &json!({"text": "[1]", "policy": {"schema": schema}}),
+        ),
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let err: ErrorBody = serde_json::from_value(body).unwrap();
+    assert!(err.error.contains("inline schema"), "{}", err.error);
+}
+
+#[tokio::test]
+async fn a_validation_response_stays_small_when_violations_multiply() {
+    let allow: Vec<Value> = (0..30)
+        .map(|_| json!({"pointer": "/*", "values": []}))
+        .collect();
+    let text = serde_json::to_string(&vec![1; 5000]).unwrap();
+    let (status, body) = call(
+        router(None, Limits::default()),
+        post_json(
+            "/validate",
+            &json!({"text": text, "policy": {"allow": allow}}),
+        ),
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        body["violations"].as_array().unwrap().len(),
+        llm_inspect::MAX_VIOLATIONS
+    );
+    assert_eq!(body["truncated"], true);
+}

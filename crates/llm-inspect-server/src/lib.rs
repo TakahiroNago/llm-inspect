@@ -9,7 +9,13 @@
 //! | POST   | `/validate` | `{ "text": "…", "policy": {…} }` or `{ "text": "…", "policy_name": "…" }` | [`OutputReport`] |
 //!
 //! Errors are JSON objects `{ "error": "…" }` with `400` (bad request), `401`
-//! (missing or wrong bearer token), `413` (body too large) or `415` (not JSON).
+//! (missing or wrong bearer token), `413` (body too large), `415` (not JSON) or
+//! `503` (a validation could not be run).
+//!
+//! An inline `policy` comes from the caller, so its size is limited
+//! ([`MAX_INLINE_ALLOW_LISTS`], [`MAX_INLINE_SCHEMA_BYTES`]); policies loaded at
+//! startup are not. Validation runs off the async runtime, a few at a time, so a
+//! slow one does not hold up the other routes.
 //!
 //! Request bodies are never logged: they are exactly the text that may contain
 //! secrets or personal data. Access logs record method, path, status and latency.
@@ -31,17 +37,26 @@ use axum::routing::{get, post};
 use llm_inspect::{Inspector, OutputPolicy, OutputReport, OutputValidator, Redacted, Report};
 use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
+use tokio::sync::Semaphore;
 use tower_http::timeout::TimeoutLayer;
 use tower_http::trace::TraceLayer;
 
 /// Crate version reported by `/healthz`.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// The most allow-lists an inline `policy` may have.
+pub const MAX_INLINE_ALLOW_LISTS: usize = 32;
+
+/// The largest schema, as JSON text, an inline `policy` may have.
+pub const MAX_INLINE_SCHEMA_BYTES: usize = 16 * 1024;
+
 /// Everything a request handler needs. Build once, share behind an `Arc`.
 pub struct AppState {
     inspector: Inspector,
-    policies: HashMap<String, OutputValidator>,
+    policies: HashMap<String, Arc<OutputValidator>>,
     token: Option<String>,
+    /// Limits how many validations run at once; the rest wait their turn.
+    validations: Semaphore,
 }
 
 impl AppState {
@@ -52,10 +67,15 @@ impl AppState {
         policies: HashMap<String, OutputValidator>,
         token: Option<String>,
     ) -> Self {
+        let workers = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
         Self {
             inspector,
-            policies,
+            policies: policies
+                .into_iter()
+                .map(|(name, validator)| (name, Arc::new(validator)))
+                .collect(),
             token,
+            validations: Semaphore::new(workers),
         }
     }
 }
@@ -123,6 +143,13 @@ impl ApiError {
 
     fn bad_request(message: impl Into<String>) -> Self {
         Self::new(StatusCode::BAD_REQUEST, message)
+    }
+
+    fn unavailable() -> Self {
+        Self::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "the validation could not be completed",
+        )
     }
 }
 
@@ -224,26 +251,63 @@ async fn validate(
     payload: Result<Json<ValidateRequest>, JsonRejection>,
 ) -> Result<Json<OutputReport>, ApiError> {
     let Json(req) = payload?;
-    match (req.policy, req.policy_name) {
-        (Some(_), Some(_)) => Err(ApiError::bad_request(
-            "set either `policy` or `policy_name`, not both",
-        )),
-        (None, None) => Err(ApiError::bad_request(
-            "one of `policy` or `policy_name` is required",
-        )),
-        (Some(policy), None) => {
-            let validator = OutputValidator::new(policy)
-                .map_err(|e| ApiError::bad_request(format!("invalid policy: {e}")))?;
-            Ok(Json(validator.validate(&req.text)))
+    let validator = match (req.policy, req.policy_name) {
+        (Some(_), Some(_)) => {
+            return Err(ApiError::bad_request(
+                "set either `policy` or `policy_name`, not both",
+            ));
         }
-        (None, Some(name)) => {
-            let validator = state
+        (None, None) => {
+            return Err(ApiError::bad_request(
+                "one of `policy` or `policy_name` is required",
+            ));
+        }
+        (Some(policy), None) => {
+            check_inline_policy(&policy)?;
+            Arc::new(
+                OutputValidator::new(policy)
+                    .map_err(|e| ApiError::bad_request(format!("invalid policy: {e}")))?,
+            )
+        }
+        (None, Some(name)) => Arc::clone(
+            state
                 .policies
                 .get(&name)
-                .ok_or_else(|| ApiError::bad_request(format!("unknown policy_name `{name}`")))?;
-            Ok(Json(validator.validate(&req.text)))
+                .ok_or_else(|| ApiError::bad_request(format!("unknown policy_name `{name}`")))?,
+        ),
+    };
+
+    // Validation is CPU work that the request timeout cannot interrupt. It runs on the
+    // blocking pool so the async workers stay free, and only a few run at once.
+    let _permit = state
+        .validations
+        .acquire()
+        .await
+        .map_err(|_| ApiError::unavailable())?;
+    let text = req.text;
+    let report = tokio::task::spawn_blocking(move || validator.validate(&text))
+        .await
+        .map_err(|_| ApiError::unavailable())?;
+    Ok(Json(report))
+}
+
+/// Rejects an inline policy that is larger than a caller has a use for. The work a
+/// validation does grows with the size of the policy times the size of the text.
+fn check_inline_policy(policy: &OutputPolicy) -> Result<(), ApiError> {
+    if policy.allow.len() > MAX_INLINE_ALLOW_LISTS {
+        return Err(ApiError::bad_request(format!(
+            "an inline policy may have at most {MAX_INLINE_ALLOW_LISTS} allow-lists; load larger policies at startup and use `policy_name`"
+        )));
+    }
+    if let Some(schema) = &policy.schema {
+        let bytes = serde_json::to_vec(schema).map_or(usize::MAX, |json| json.len());
+        if bytes > MAX_INLINE_SCHEMA_BYTES {
+            return Err(ApiError::bad_request(format!(
+                "an inline schema may be at most {MAX_INLINE_SCHEMA_BYTES} bytes; load larger policies at startup and use `policy_name`"
+            )));
         }
     }
+    Ok(())
 }
 
 /// Requires `Authorization: Bearer <token>` on every route except `/healthz`
