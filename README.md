@@ -15,7 +15,7 @@ LLM アプリケーションの入力と出力を検査する Rust ライブラ�
 **ブラウザデモ：** https://takahironago.github.io/llm-inspect/ （WebAssembly。入力したテキストはブラウザの外へ送信されません）
 
 > **v0.1.0 を crates.io に公開しています（2026年11月）。** API は 0.x の間に変わる可能性があります。
-> このリポジトリの `main` は 0.2.0（未公開）で、追加パック（`personal-ja`）と `exclude` はこの版からです。
+> このリポジトリの `main` は 0.2.1（未公開）です。追加パック（`personal-ja`）と `exclude` は 0.2.0 から、出力検証の上限（違反 1,000 件、線形時間の `pattern` 照合）は 0.2.1 からです。
 >
 > **検出は完全ではありません。** パターン照合はすべての攻撃や個人情報を捕捉できず、誤検知も起こります。人間の承認、最小権限、監査ログと組み合わせた多層防御の一層として使ってください。
 
@@ -233,6 +233,7 @@ fuzz/                      cargo-fuzz のターゲットとシードコーパス
 - [x] プロパティテスト（proptest）とファジング（cargo-fuzz、週次 CI）
 - [x] axum による HTTP サービス（Docker イメージ、ベアラートークン、本文サイズ・タイムアウト制限）
 - [x] 追加パック `personal-ja`、ルールの `exclude`、1 文字を挟んで並ぶ検出の取りこぼしの修正（0.2.0、crates.io には未公開）
+- [x] 出力検証の上限：違反は 1,000 件まで、スキーマの `pattern` は線形時間で照合、サーバーはインラインのポリシーの大きさを制限（0.2.1、crates.io には未公開）
 - [x] crates.io への公開（v0.1.0、2026-11-10。[llm-inspect](https://crates.io/crates/llm-inspect) と [llm-inspect-cli](https://crates.io/crates/llm-inspect-cli)）
 
 ## ライセンス
