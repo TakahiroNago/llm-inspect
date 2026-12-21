@@ -193,3 +193,81 @@ fn two_names_separated_by_one_character_are_both_found() {
         ["田中さん", "鈴木さん"]
     );
 }
+
+#[test]
+fn half_width_katakana_is_found_and_redacted_whole() {
+    let text = "ｻﾝﾌﾟﾙ商事株式会社で働いています";
+    assert_eq!(found(text, "pii.ja.company"), ["ｻﾝﾌﾟﾙ商事株式会社"]);
+    assert_eq!(inspector().redact(text).text, "[会社名]で働いています");
+}
+
+#[test]
+fn a_family_name_and_a_given_name_with_a_space_are_one_finding() {
+    let rule = "pii.ja.person_name";
+    assert_eq!(
+        found("田中 太郎さんに相談しました", rule),
+        ["田中 太郎さん"]
+    );
+    assert_eq!(found("田中　修様、こんにちは", rule), ["田中　修様"]);
+    assert_eq!(
+        inspector().redact("田中 太郎さんに相談しました").text,
+        "[氏名]に相談しました"
+    );
+    // A role word after a space is still not a name.
+    assert_eq!(found("今日 上司さんと話した", rule), Vec::<String>::new());
+}
+
+#[test]
+fn names_in_katakana() {
+    let rule = "pii.ja.person_name_kana";
+    assert_eq!(found("タナカさんに相談しました", rule), ["タナカさん"]);
+    assert_eq!(found("ﾀﾅｶ様からの連絡", rule), ["ﾀﾅｶ様"]);
+    for text in [
+        "ママさんと話しました",
+        "スタッフさんに聞いてください",
+        "ユーザー様へのお知らせ",
+        "みなさん、たくさんありがとう",
+    ] {
+        assert_eq!(found(text, rule), Vec::<String>::new(), "{text}");
+    }
+}
+
+#[test]
+fn phone_numbers_with_parentheses() {
+    let rule = "pii.ja.phone";
+    assert_eq!(found("03(1234)5678に電話", rule), ["03(1234)5678"]);
+    assert_eq!(found("090(1234)5678です", rule), ["090(1234)5678"]);
+    assert_eq!(found("(03)1234-5678まで", rule), ["03)1234-5678"]);
+}
+
+#[test]
+fn addresses_in_kanji_numerals() {
+    let rule = "pii.ja.address";
+    assert_eq!(
+        found("東京都渋谷区神南一丁目二番三号に住んでいます", rule),
+        ["東京都渋谷区神南一丁目二番三号"]
+    );
+    // 一番 on its own is an everyday word, not a lot number.
+    assert_eq!(
+        found("名古屋市で一番おいしい店", rule),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn individual_numbers_need_a_valid_check_digit() {
+    let rule = "pii.ja.my_number";
+    assert_eq!(
+        found("マイナンバーは1234 5678 9018です", rule),
+        ["1234 5678 9018"]
+    );
+    assert_eq!(found("番号123456789018", rule), ["123456789018"]);
+    assert_eq!(
+        found("注文番号は123456789012です", rule),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        inspector().redact("マイナンバーは1234-5678-9018です").text,
+        "マイナンバーは[マイナンバー]です"
+    );
+}

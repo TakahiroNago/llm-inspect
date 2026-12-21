@@ -19,13 +19,14 @@
 #                               normalization only folds the full-width one)
 
 # A mobile number is 11 digits (070/080/090), anything else 10, with or without
-# separators. The default `pii.phone_jp` only knows the hyphenated form.
+# separators, or with the area code or the middle part in parentheses. The
+# default `pii.phone_jp` only knows the hyphenated form.
 [[rules]]
 id = "pii.ja.phone"
 category = "pii"
 severity = "medium"
-description = "Japanese phone number, with or without separators (10 digits, or 11 for 070/080/090)"
-pattern = '''(?:^|[^0-9])(0[789]0(?:[ \-ー−―‐‑–—]?[0-9]){8}|0[0-9](?:[ \-ー−―‐‑–—]?[0-9]){8})(?:[^0-9]|$)'''
+description = "Japanese phone number, with or without separators or parentheses (10 digits, or 11 for 070/080/090)"
+pattern = '''(?:^|[^0-9])(0[789]0(?:[ ()\-ー−―‐‑–—]?[0-9]){8}|0[0-9](?:[ ()\-ー−―‐‑–—]?[0-9]){8})(?:[^0-9]|$)'''
 redact_with = "[電話番号]"
 
 [[rules]]
@@ -40,8 +41,8 @@ redact_with = "[郵便番号]"
 id = "pii.ja.address"
 category = "pii"
 severity = "medium"
-description = "Japanese street address down to a block or lot number"
-pattern = '''(?:(?:北海道|東京都|(?:京都|大阪)府|[\x{3400}-\x{4DBF}\x{4E00}-\x{9FFF}々]{2,3}県)[\x{3400}-\x{4DBF}\x{4E00}-\x{9FFF}々ぁ-んァ-ヶー]{1,12}[市区町村郡]|[\x{3400}-\x{4DBF}\x{4E00}-\x{9FFF}々]{1,5}[市区町村])[\x{3400}-\x{4DBF}\x{4E00}-\x{9FFF}々ぁ-んァ-ヶー]{0,12}[0-9]+(?:丁目|番地?|[\-ー−―‐‑–—][0-9]+)[0-9\-ー−―‐‑–—丁目番地号]*'''
+description = "Japanese street address down to a block or lot number, in digits or in kanji numerals (一丁目二番三号)"
+pattern = '''(?:(?:北海道|東京都|(?:京都|大阪)府|[\x{3400}-\x{4DBF}\x{4E00}-\x{9FFF}々]{2,3}県)[\x{3400}-\x{4DBF}\x{4E00}-\x{9FFF}々ぁ-んァ-ヶー]{1,12}[市区町村郡]|[\x{3400}-\x{4DBF}\x{4E00}-\x{9FFF}々]{1,5}[市区町村])[\x{3400}-\x{4DBF}\x{4E00}-\x{9FFF}々ぁ-んァ-ヶー]{0,12}(?:[0-9]+(?:丁目|番地?|[\-ー−―‐‑–—][0-9]+)|[〇一二三四五六七八九十]+丁目)[0-9〇一二三四五六七八九十\-ー−―‐‑–—丁目番地号]*'''
 redact_with = "[住所]"
 
 [[rules]]
@@ -52,17 +53,41 @@ description = "Company name with its legal form (株式会社, 有限会社, 合
 pattern = '''(?:株式会社|有限会社|合同会社)\s*[\x{3400}-\x{4DBF}\x{4E00}-\x{9FFF}々\x{30A1}-\x{30FA}A-Za-z0-9ー]{1,20}|[\x{3400}-\x{4DBF}\x{4E00}-\x{9FFF}々\x{30A1}-\x{30FA}A-Za-z0-9ー]{1,20}\s*(?:株式会社|有限会社|合同会社|\(株\)|㈱)'''
 redact_with = "[会社名]"
 
-# Two to four kanji followed by an honorific or a job title. `exclude` drops
+# Two to four kanji followed by an honorific or a job title, or a family name
+# and a given name with a space between them (田中 太郎さん). `exclude` drops
 # the words that sit in the same position without being names: 上司さん, and
 # anything ending in 者 / 員 / 長 / 官 / 手 / 師 (担当者様, 部長さん).
 [[rules]]
 id = "pii.ja.person_name"
 category = "pii"
 severity = "medium"
-description = "Personal name followed by an honorific or a job title (田中さん, 山田社長)"
-pattern = '''(?:^|[^\x{3400}-\x{4DBF}\x{4E00}-\x{9FFF}々])([\x{3400}-\x{4DBF}\x{4E00}-\x{9FFF}々]{2,4}(?:代表取締役|執行役員|副社長|本部長|支店長|工場長|理事長|取締役|さん|様|氏|君|くん|ちゃん|社長|会長|専務|常務|部長|課長|係長|主任|所長|店長))'''
-exclude = '''^(?:上司|同僚|先輩|後輩|友人|友達|彼女|彼氏|旦那|両親|家族|先生|医師|社員|相手|本人|店員|担当|[\x{3400}-\x{4DBF}\x{4E00}-\x{9FFF}々]*[者員長官手師])(?:代表取締役|執行役員|副社長|本部長|支店長|工場長|理事長|取締役|さん|様|氏|君|くん|ちゃん|社長|会長|専務|常務|部長|課長|係長|主任|所長|店長)$'''
+description = "Personal name followed by an honorific or a job title (田中さん, 山田社長, 田中 太郎さん)"
+pattern = '''(?:^|[^\x{3400}-\x{4DBF}\x{4E00}-\x{9FFF}々])((?:[\x{3400}-\x{4DBF}\x{4E00}-\x{9FFF}々]{1,4} [\x{3400}-\x{4DBF}\x{4E00}-\x{9FFF}々]{1,4}|[\x{3400}-\x{4DBF}\x{4E00}-\x{9FFF}々]{2,4})(?:代表取締役|執行役員|副社長|本部長|支店長|工場長|理事長|取締役|さん|様|氏|君|くん|ちゃん|社長|会長|専務|常務|部長|課長|係長|主任|所長|店長))'''
+exclude = '''^(?:[\x{3400}-\x{4DBF}\x{4E00}-\x{9FFF}々]{1,4} )?(?:上司|同僚|先輩|後輩|友人|友達|彼女|彼氏|旦那|両親|家族|先生|医師|社員|相手|本人|店員|担当|[\x{3400}-\x{4DBF}\x{4E00}-\x{9FFF}々]*[者員長官手師])(?:代表取締役|執行役員|副社長|本部長|支店長|工場長|理事長|取締役|さん|様|氏|君|くん|ちゃん|社長|会長|専務|常務|部長|課長|係長|主任|所長|店長)$'''
 redact_with = "[氏名]"
+
+# A name written in katakana before an honorific (タナカさん). `exclude` lists
+# the katakana words that take さん without being anyone's name. Hiragana is
+# left out on purpose: たくさん, みなさん and おかあさん are everywhere.
+[[rules]]
+id = "pii.ja.person_name_kana"
+category = "pii"
+severity = "medium"
+description = "Personal name in katakana followed by an honorific (タナカさん)"
+pattern = '''(?:^|[^\x{30A1}-\x{30FA}ー])([\x{30A1}-\x{30FA}ー]{2,8}(?:さん|様|氏|君|くん|ちゃん))'''
+exclude = '''^(?:ママ|パパ|スタッフ|ユーザー|ゲスト|オーナー|マスター|ドライバー|メンバー|リーダー|マネージャー|マネジャー|ヘルパー|ナース|ドクター|カウンセラー|バイト|パート|アルバイト|クライアント|スポンサー|ファン|サポート|カスタマー|オペレーター|ガードマン|サラリーマン|コーチ|トレーナー|シェフ|キャスト|ホスト|ホステス|ベビー|オジ|オバ|オニイ|オネエ|オトウ|オカア|オジイ|オバア|ミナ|ダレカ|オキャク|オツカレ|ゴクロウ)(?:さん|様|氏|君|くん|ちゃん)$'''
+redact_with = "[氏名]"
+
+# The twelfth digit of an individual number is a check digit, so a number that
+# only looks like one is not reported.
+[[rules]]
+id = "pii.ja.my_number"
+category = "pii"
+severity = "high"
+description = "Individual number (My Number): 12 digits whose check digit is valid"
+pattern = '''(?:^|[^0-9])([0-9]{4}[ \-]?[0-9]{4}[ \-]?[0-9]{4})(?:[^0-9]|$)'''
+validator = "my_number"
+redact_with = "[マイナンバー]"
 
 [[rules]]
 id = "pii.ja.url"

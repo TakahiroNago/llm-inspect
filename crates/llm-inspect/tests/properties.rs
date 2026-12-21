@@ -21,8 +21,11 @@ fn arb_text() -> impl Strategy<Value = String> {
         2 => "[Ａ-Ｚａ-ｚ０-９]{1,8}",
         2 => prop::sample::select(vec![
             "\u{200B}", "\u{200C}", "\u{200D}", "\u{FEFF}", "\u{202E}", "\u{00AD}", "\u{2060}",
+            "\u{034F}", "\u{061C}", "\u{3164}", "\u{E0069}", "\u{E007F}", "\u{FE0F}",
         ])
         .prop_map(str::to_owned),
+        // Bases and combining marks that compose across characters, in and out of order.
+        2 => "[ｦ-ﾟかきはハeaq\u{3099}\u{309A}\u{0301}\u{0302}\u{0323}\u{1100}\u{1161}\u{11A8}]{1,6}",
         2 => "[0-9]{4,19}",
         1 => "[0-9]{4}[ -][0-9]{4}[ -][0-9]{4}[ -][0-9]{4}",
         1 => prop::sample::select(vec![
@@ -101,6 +104,47 @@ proptest! {
         prop_assert_eq!(n.removed_invisible(), s.chars().filter(|&c| is_invisible(c)).count());
         prop_assert!(!n.text().chars().any(is_invisible));
         prop_assert_eq!(n.changed(), n.text() != s);
+    }
+
+    #[test]
+    fn normalized_text_is_nfkc_of_the_whole_visible_text(s in arb_text()) {
+        use unicode_normalization::UnicodeNormalization;
+        let visible: String = s
+            .chars()
+            .filter_map(|c| match c {
+                '\u{E0020}'..='\u{E007E}' => char::from_u32(u32::from(c) - 0xE0000),
+                '\u{FE00}'..='\u{FE0F}' | '\u{E0100}'..='\u{E01EF}' => None,
+                c if is_invisible(c) => None,
+                c => Some(c),
+            })
+            .collect();
+        let expected: String = visible.nfkc().collect();
+        let n = Normalized::new(&s);
+        prop_assert_eq!(n.text(), expected.as_str());
+    }
+
+    #[test]
+    fn a_mapped_range_covers_the_source_of_every_character_in_it(s in arb_text()) {
+        let n = Normalized::new(&s);
+        let bounds = char_boundaries(n.text());
+        // Ranges of the normalized text that follow one another map to ranges of
+        // the original that do not run backwards, and the whole maps to the whole.
+        let mut previous_end = 0;
+        for w in bounds.windows(2) {
+            let (os, oe) = n.to_original(w[0], w[1]);
+            prop_assert!(os < oe, "a character maps to an empty range");
+            prop_assert!(oe >= previous_end, "ranges run backwards");
+            previous_end = oe;
+        }
+        if !n.text().is_empty() {
+            let (os, oe) = n.to_original(0, n.text().len());
+            let first_visible = s.char_indices().find(|&(_, c)| {
+                !is_invisible(c) && !matches!(c, '\u{FE00}'..='\u{FE0F}' | '\u{E0100}'..='\u{E01EF}')
+                    || matches!(c, '\u{E0020}'..='\u{E007E}')
+            });
+            prop_assert_eq!(Some(os), first_visible.map(|(i, _)| i));
+            prop_assert_eq!(oe, s.len());
+        }
     }
 
     #[test]
