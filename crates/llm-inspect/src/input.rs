@@ -41,9 +41,17 @@ impl std::fmt::Debug for Inspector {
 }
 
 impl Inspector {
-    /// Compiles `rule_set`.
+    /// Compiles `rule_set`. Fails on a pattern that does not compile, on an
+    /// empty or repeated rule id, and on a policy that warns at a higher
+    /// severity than it blocks at.
     pub fn new(rule_set: RuleSet) -> Result<Self, Error> {
         rule_set.validate_ids()?;
+        if rule_set.policy.warn_at > rule_set.policy.block_at {
+            return Err(Error::InvalidPolicy {
+                warn_at: rule_set.policy.warn_at.label(),
+                block_at: rule_set.policy.block_at.label(),
+            });
+        }
         let mut rules = Vec::with_capacity(rule_set.rules.len());
         for rule in rule_set.rules {
             let compile = |pattern: &str| {
@@ -384,6 +392,26 @@ mod tests {
         );
         assert_eq!(i.scan("please ignore").decision, Decision::Warn);
         assert_eq!(i.scan("fine").decision, Decision::Allow);
+    }
+
+    #[test]
+    fn a_policy_that_warns_above_where_it_blocks_is_rejected() {
+        let set = RuleSet::from_toml(
+            r#"
+            [policy]
+            block_at = "medium"
+            warn_at = "high"
+            "#,
+        )
+        .unwrap();
+        let err = Inspector::new(set).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "invalid policy: warn_at (high) is above block_at (medium)"
+        );
+
+        // The same level for both is fine: nothing warns, everything from there up blocks.
+        inspector("[policy]\nblock_at = \"high\"\nwarn_at = \"high\"");
     }
 
     #[test]

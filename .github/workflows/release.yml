@@ -1,0 +1,52 @@
+name: Release
+
+# On a version tag, builds the server and the CLI for Linux as static binaries and
+# attaches them to the GitHub release of that tag, with their SHA-256 checksums.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    name: linux x86_64 binaries
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      TARGET: x86_64-unknown-linux-musl
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+      - name: Install musl tools
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools
+      - name: The tag matches the version in Cargo.toml
+        run: |
+          version="$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "llm-inspect-server") | .version')"
+          test "v$version" = "$TAG" || { echo "tag $TAG does not match version $version"; exit 1; }
+      - name: Build
+        run: cargo build --release --locked --target "$TARGET" -p llm-inspect-server -p llm-inspect-cli
+      - name: Package
+        run: |
+          mkdir dist
+          cp "target/$TARGET/release/llm-inspect-server" "dist/llm-inspect-server-$TAG-linux-x86_64"
+          cp "target/$TARGET/release/llm-inspect" "dist/llm-inspect-$TAG-linux-x86_64"
+          cd dist
+          for file in *; do sha256sum "$file" > "$file.sha256"; done
+      - name: Smoke test
+        run: |
+          "dist/llm-inspect-server-$TAG-linux-x86_64" --version
+          echo "key AKIAIOSFODNN7EXAMPLE" | "dist/llm-inspect-$TAG-linux-x86_64" scan --format json | grep -q '"decision": *"block"'
+      - name: Attach to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$TAG" > /dev/null 2>&1 || gh release create "$TAG" --title "$TAG" --generate-notes
+          gh release upload "$TAG" dist/* --clobber

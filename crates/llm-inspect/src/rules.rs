@@ -74,6 +74,18 @@ pub enum Severity {
     Critical,
 }
 
+impl Severity {
+    /// The name used in rule files and reports.
+    pub fn label(self) -> &'static str {
+        match self {
+            Severity::Low => "low",
+            Severity::Medium => "medium",
+            Severity::High => "high",
+            Severity::Critical => "critical",
+        }
+    }
+}
+
 /// Extra validation applied to a regex match before it becomes a finding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -81,6 +93,9 @@ pub enum Severity {
 pub enum Validator {
     /// The digits of the match must pass the Luhn checksum (payment cards).
     Luhn,
+    /// The match must have 12 digits, the last of which is the check digit of
+    /// a Japanese individual number (My Number).
+    MyNumber,
 }
 
 impl Validator {
@@ -88,6 +103,7 @@ impl Validator {
     pub fn accepts(self, matched: &str) -> bool {
         match self {
             Validator::Luhn => luhn(matched),
+            Validator::MyNumber => my_number(matched),
         }
     }
 }
@@ -113,6 +129,33 @@ fn luhn(s: &str) -> bool {
         })
         .sum();
     sum % 10 == 0
+}
+
+/// Check digit of a Japanese individual number over the ASCII digits of `s`;
+/// non-digits are ignored. Requires exactly 12 digits.
+///
+/// With the first eleven digits numbered 1 to 11 from the right, each is
+/// multiplied by its number plus one (1 to 6) or minus five (7 to 11). The
+/// check digit is 11 minus the sum modulo 11, or 0 when that remainder is 0 or 1.
+fn my_number(s: &str) -> bool {
+    let digits: Vec<u32> = s.chars().filter_map(|c| c.to_digit(10)).collect();
+    let Some((&check, body)) = digits.split_last() else {
+        return false;
+    };
+    if body.len() != 11 {
+        return false;
+    }
+    let sum: u32 = body
+        .iter()
+        .rev()
+        .zip(1u32..)
+        .map(|(&d, n)| d * if n <= 6 { n + 1 } else { n - 5 })
+        .sum();
+    let expected = match sum % 11 {
+        0 | 1 => 0,
+        r => 11 - r,
+    };
+    check == expected
 }
 
 /// A single detection rule.
@@ -252,6 +295,21 @@ mod tests {
         assert!(!luhn("4111 1111 1111 1112"));
         assert!(!luhn("1234"));
         assert!(!luhn("12345678901234567890"));
+    }
+
+    #[test]
+    fn my_number_accepts_a_valid_check_digit_only() {
+        // 12345678901: 1*6 + 2*5 + 3*4 + 4*3 + 5*2 + 6*7 + 7*6 + 8*5 + 9*4 + 0*3 + 1*2 = 212,
+        // 212 mod 11 = 3, check digit 11 - 3 = 8.
+        assert!(my_number("123456789018"));
+        assert!(my_number("1234 5678 9018"));
+        for wrong in ["123456789010", "123456789017", "123456789019"] {
+            assert!(!my_number(wrong), "{wrong}");
+        }
+        // A remainder of 0 or 1 gives the check digit 0.
+        assert!(my_number("000000000000"));
+        assert!(!my_number("12345678901"));
+        assert!(!my_number("1234567890188"));
     }
 
     #[test]

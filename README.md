@@ -145,7 +145,8 @@ redact_with = "[社員番号]"   # 省略時は [REDACTED:PII]
 ```
 
 - 正規表現は [regex クレート](https://docs.rs/regex) の構文です（後読み・先読みは使えません）。パターンにキャプチャグループがあればグループ 1 を検出箇所として扱うので、「直前が数字でない」といった文脈条件をグループの外に書けます。
-- `validator = "luhn"` を付けると、一致した数字列が Luhn チェックを通る場合だけ検出します（クレジットカード番号用）。
+- `validator = "luhn"` を付けると、一致した数字列が Luhn チェックを通る場合だけ検出します（クレジットカード番号用）。`validator = "my_number"` は、12 桁の末尾がマイナンバーの検査用数字として正しい場合だけ検出します。
+- `[policy]` の `warn_at` を `block_at` より高くすると、警告が一度も出ない設定になるので、読み込み時にエラーにします。
 - `exclude = '''…'''` に正規表現を書くと、検出箇所（グループ 1 があればグループ 1）がそれに一致する場合は検出しません。否定の先読み・後読みの代わりです（例：「さん」の前の漢字 2〜4 文字を氏名とするが、「上司」「同僚」は除く）。
 - CLI の `--rules` は既定ルールに追加し、`[policy]` は上書きします。`--no-defaults` で既定ルールを外せます。
 - 既定ルールは [`crates/llm-inspect/rules/default.toml`](crates/llm-inspect/rules/default.toml) にあります。
@@ -182,19 +183,21 @@ let inspector = Inspector::new(rules)?;
 
 | ルール | 内容 | 深刻度 |
 |---|---|---|
-| `pii.ja.person_name` | 敬称・役職の付いた氏名（田中さん、山田社長）。「上司さん」「担当者様」などは除く | medium |
+| `pii.ja.person_name` | 敬称・役職の付いた氏名（田中さん、山田社長、田中 太郎さん）。「上司さん」「担当者様」などは除く | medium |
+| `pii.ja.person_name_kana` | 敬称の付いたカタカナの氏名（タナカさん）。「ママさん」「スタッフさん」などは除く | medium |
 | `pii.ja.company` | 法人格の付いた会社名（株式会社○○、○○株式会社） | medium |
-| `pii.ja.address` | 丁目・番地まで書かれた住所 | medium |
+| `pii.ja.address` | 丁目・番地まで書かれた住所（数字、または「一丁目二番三号」のような漢数字） | medium |
 | `pii.ja.postal_code` | 郵便番号（〒150-0001、150-0001） | medium |
-| `pii.ja.phone` | 区切りの有無を問わない電話番号（10 桁、070／080／090 は 11 桁） | medium |
+| `pii.ja.phone` | 区切りの有無を問わない電話番号（10 桁、070／080／090 は 11 桁。`03(1234)5678` のかっこ付きも） | medium |
+| `pii.ja.my_number` | マイナンバー（12 桁で、検査用数字が正しいもの） | high |
 | `pii.ja.url`、`pii.ja.sns_handle` | URL、`@` で始まるアカウント名 | low |
 
-相談・日記・問い合わせのように、利用者が自分の身の回りのことを書く用途を想定しています。取りこぼしを減らす側に寄せているので、業務文書では誤検知が増えます。敬称や役職の付かない氏名は検出できません。ルールは [`crates/llm-inspect/rules/personal-ja.toml`](crates/llm-inspect/rules/personal-ja.toml) にあります。
+相談・日記・問い合わせのように、利用者が自分の身の回りのことを書く用途を想定しています。取りこぼしを減らす側に寄せているので、業務文書では誤検知が増えます。敬称や役職の付かない氏名と、ひらがなで書かれた氏名は検出できません。ルールは [`crates/llm-inspect/rules/personal-ja.toml`](crates/llm-inspect/rules/personal-ja.toml) にあります。
 
 ## 設計メモ
 
 - **検出の再開位置** — 「直前が数字でない」のような文脈条件をグループの外に書いたルールでは、文脈として読んだ 1 文字が次の一致の文脈にもなります。そのため、次の検索は一致全体の終わりではなく、検出箇所（グループ 1）の終わりから再開します。`090-…,080-…` のように 1 文字だけを挟んで並ぶ 2 件を、両方とも検出・マスキングするためです。
-- **正規化と位置の対応** — `Normalized` は 1 文字ずつ NFKC 正規化し、不可視文字（ゼロ幅スペース、双方向制御文字、BOM など）を取り除きながら、正規化後の各バイトが元のどの文字由来かを記録します。検出は正規化後のテキストで行い、結果は元のテキストのバイト範囲（必ず文字境界）に戻します。元のテキストでは一致せず正規化後にだけ一致した検出には `normalized_only = true` が付き、意図的な回避の強い兆候として扱えます。
+- **正規化と位置の対応** — `Normalized` はテキスト全体を NFKC 正規化し（半角カナと濁点のように、文字をまたぐ合成も行います）、不可視文字（ゼロ幅スペース、双方向制御文字、BOM、ハングルのフィラーなど）を取り除きながら、正規化後の各バイトが元のどの範囲に由来するかを記録します。Unicode のタグ文字は、表している ASCII 文字に置き換えてから検査するので、タグ文字で隠した指示もルールで検出できます。絵文字などに付く異体字セレクタは、数えずに取り除きます。キリル文字のように見た目が似ているだけの文字は、同じ文字として扱いません。検出は正規化後のテキストで行い、結果は元のテキストのバイト範囲（必ず文字境界）に戻します。元のテキストでは一致せず正規化後にだけ一致した検出には `normalized_only = true` が付き、意図的な回避の強い兆候として扱えます。
 - **方針と判定** — 検出の最大深刻度を `block_at` / `warn_at` と比較して `Allow` / `Warn` / `Block` を決めます。深刻度と閾値はルールファイル側で調整できます。
 - **性能** — 既定ルールの単語境界は Unicode の `\b` ではなく ASCII の `(?-u:\b)` にしています。Unicode の `\b` を含むパターンは、日本語など非 ASCII 文字を含むテキストで regex クレートの DFA が使えず約 25 倍遅くなるためです。数値は [BENCHMARKS.md](BENCHMARKS.md) にあります（数 KB のプロンプトで 0.1 ms 程度）。
 - **出力検証** — JSON Schema は [`jsonschema`](https://docs.rs/jsonschema) クレートで検証します（ネットワーク経由の `$ref` 解決は無効）。許可リストのポインタは RFC 6901 に `*`（配列・オブジェクトの全要素）を加えた形式です。`contains_html` / `strip_html` は検出とタグ除去のための簡易実装で、HTML サニタイザーの代わりにはなりません。
@@ -212,7 +215,7 @@ wasm-pack build crates/llm-inspect-wasm --target web --release --out-dir ../../d
 python -m http.server -d demo 8765                  # http://localhost:8765/ でデモを確認
 ```
 
-CI（GitHub Actions）は Ubuntu と Windows で fmt / clippy / test（proptest を含む）/ doc を、Ubuntu で wasm32 ビルド、MSRV（Rust 1.85）ビルド、サーバーの Docker イメージのビルドと起動確認を実行します。`main` への push で `demo/` を GitHub Pages に配信します。ファジングは週 1 回と手動実行、および `fuzz/` やコアクレートを変更した PR で各ターゲット 60 秒ずつ回します。
+CI（GitHub Actions）は Ubuntu と Windows で fmt / clippy / test（proptest を含む）/ doc を、Ubuntu で wasm32 ビルド、MSRV（Rust 1.85）ビルド、サーバーの Docker イメージのビルドと起動確認を実行します。`main` への push で `demo/` を GitHub Pages に配信します。ファジングは週 1 回と手動実行、および `fuzz/` やコアクレートを変更した PR で各ターゲット 60 秒ずつ回します。依存クレートの既知の脆弱性は、週 1 回と依存の変更時に `cargo audit` で確認します。`v` で始まるタグを push すると、サーバーと CLI の Linux（x86_64、静的リンク）向けバイナリをビルドし、SHA-256 と一緒に GitHub のリリースに添付します。
 
 ## 構成
 
@@ -234,6 +237,7 @@ fuzz/                      cargo-fuzz のターゲットとシードコーパス
 - [x] axum による HTTP サービス（Docker イメージ、ベアラートークン、本文サイズ・タイムアウト制限）
 - [x] 追加パック `personal-ja`、ルールの `exclude`、1 文字を挟んで並ぶ検出の取りこぼしの修正（0.2.0、crates.io には未公開）
 - [x] 出力検証の上限：違反は 1,000 件まで、スキーマの `pattern` は線形時間で照合、サーバーはインラインのポリシーの大きさを制限（0.2.1、crates.io には未公開）
+- [x] タグ文字・不可視文字による回避への対応、文字をまたぐ合成、`personal-ja` の追加ルール（姓名、カタカナの氏名、かっこ付きの電話番号、漢数字の住所、マイナンバー）、サーバーの SIGTERM での終了処理（0.3.0、crates.io には未公開）
 - [x] crates.io への公開（v0.1.0、2026-11-10。[llm-inspect](https://crates.io/crates/llm-inspect) と [llm-inspect-cli](https://crates.io/crates/llm-inspect-cli)）
 
 ## ライセンス

@@ -18,6 +18,14 @@ pub enum Error {
     /// A rule has an empty id.
     #[error("rule at index {0} has an empty id")]
     EmptyRuleId(usize),
+    /// The policy warns at a higher severity than it blocks at, so it would never warn.
+    #[error("invalid policy: warn_at ({warn_at}) is above block_at ({block_at})")]
+    InvalidPolicy {
+        /// The `warn_at` threshold, as written in a rule file.
+        warn_at: &'static str,
+        /// The `block_at` threshold, as written in a rule file.
+        block_at: &'static str,
+    },
     /// The TOML rule file could not be parsed.
     #[error("failed to parse rules: {0}")]
     RulesParse(#[from] toml::de::Error),
