@@ -5,6 +5,11 @@ updates:
     directory: /
     schedule:
       interval: monthly
+    ignore:
+      # Referenced by toolchain name (stable, nightly, 1.85), not by release. The 1.85 in
+      # the MSRV job is the minimum supported Rust version and is raised by hand, together
+      # with rust-version in Cargo.toml.
+      - dependency-name: dtolnay/rust-toolchain
 
   - package-ecosystem: cargo
     directory: /
